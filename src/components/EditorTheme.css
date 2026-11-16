@@ -309,6 +309,12 @@
   text-align: center;
 }
 
+/* KaTeX 默认把 \tag{} 编号绝对定位到行尾,在居中的 max-content 容器里会和公式重叠,改成跟随排版 */
+.editor__blocknote-container .math--block .katex-display > .katex > .katex-html > .tag {
+  position: static;
+  margin-inline-start: 1em;
+}
+
 .editor__blocknote-container .math .katex-error {
   color: var(--destructive) !important;
   white-space: pre-wrap;

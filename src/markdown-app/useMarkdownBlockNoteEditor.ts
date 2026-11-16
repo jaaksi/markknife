@@ -11,6 +11,7 @@ import { createImeCompositionKeyGuardExtension } from '../components/imeComposit
 import { createMarkdownHighlightInputExtension } from '../components/markdownHighlightInputExtension'
 import { createMathInputExtension } from '../components/mathInputExtension'
 import { createRichEditorTransformErrorRecoveryExtension } from '../components/richEditorTransformErrorRecoveryExtension'
+import { handleStructuredMarkdownPaste } from '../components/structuredMarkdownPaste'
 import { useFilenameAutolinkGuard } from '../components/useFilenameAutolinkGuard'
 import '../components/Editor.css'
 import '../components/EditorTheme.css'
@@ -37,6 +38,8 @@ export function useMarkdownBlockNoteEditor(vaultPath?: string) {
     settings: { tables: { headers: true } },
     uploadFile: (file: File) => uploadImageFile(file, vaultPathRef.current),
     _tiptapOptions: { injectNonce: RUNTIME_STYLE_NONCE },
+    // 剪贴板纯文本是结构化 Markdown 时优先按 Markdown 粘贴(否则走 BlockNote 默认)
+    pasteHandler: handleStructuredMarkdownPaste,
     extensions: [
       createRichEditorTransformErrorRecoveryExtension(),
       createFileBlockSelectionGuardExtension(),

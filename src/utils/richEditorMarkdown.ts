@@ -3,10 +3,27 @@ import { compactMarkdown } from './compact-markdown'
 import { serializeDurableEditorBlocks } from './editorDurableMarkdown'
 import { portableFileAttachmentUrls } from './fileAttachmentMarkdown'
 import { advanceMarkdownFence, type MarkdownFence } from './markdownFences'
+import { patchMarkdownSourceWithMap } from './markdownSourcePatch'
+import { readRichEditorSource, rememberRichEditorSource } from './richEditorSourceState'
+import {
+  protectTableCellBreaksForSerialization,
+  restoreSerializedTableCellBreaks,
+} from './tableCellBreakMarkdown'
 import { portableImageUrls } from './vaultImages'
 import { splitFrontmatter } from './wikilinks'
 
 type MarkdownBody = string
+type RichEditor = ReturnType<typeof useCreateBlockNote>
+type EditorBlocksSnapshot = unknown[]
+
+interface PendingSourceCapture {
+  blocks: EditorBlocksSnapshot
+  tabContent: string
+  vaultPath?: string
+}
+
+const SOURCE_CAPTURE_IDLE_DELAY_MS = 300
+const pendingSourceCaptures = new WeakMap<object, Map<string, PendingSourceCapture>>()
 
 const EMPTY_CHECKLIST_ITEM_FILLER = '\u200B'
 const EMPTY_CHECKLIST_ITEM_LINE_RE = /^([ \t]*[-*+][ \t]+\[[ xX]\])[ \t]*$/u
@@ -39,7 +56,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * 用户写在第一行的内容就跑到正文里去了。
  * 这里在序列化前把「没有表头行的表格」的第一行当作表头,保证往返不移位。
  */
-function withTableHeaderRows(blocks: unknown[]): unknown[] {
+function withTableHeaderRows(blocks: EditorBlocksSnapshot): EditorBlocksSnapshot {
   let changed = false
   const nextBlocks = blocks.map(block => {
     const nextBlock = withTableHeaderRow(block)
@@ -75,23 +92,113 @@ function tableContentNeedingHeaderRow(block: Record<string, unknown>): Record<st
 }
 
 export function serializeRichEditorBodyToMarkdown(
-  editor: ReturnType<typeof useCreateBlockNote>,
+  editor: RichEditor,
   vaultPath?: string,
+  blocks: EditorBlocksSnapshot = editor.document,
 ): string {
-  const serialized = serializeDurableEditorBlocks(editor, withTableHeaderRows(editor.document), vaultPath)
+  const serialized = serializeDurableEditorBlocks(
+    editor,
+    protectTableCellBreaksForSerialization(withTableHeaderRows(blocks)) as typeof editor.document,
+    vaultPath,
+  )
   return compactMarkdown(
-    restoreBlankBlockquoteParagraphs(serialized),
+    restoreBlankBlockquoteParagraphs(restoreSerializedTableCellBreaks(serialized)),
     { preserveConsecutiveBlankLines: true },
   )
 }
 
+/**
+ * 把编辑器内容序列化成整篇文件内容。
+ *
+ * BlockNote 的序列化是「规范化」的:没改动的行内代码、HTML 实体、表格对齐、列表符号等
+ * 也会被改写成导出器偏好的写法。为了打开文件、只改一个字就整篇格式被改掉,这里对齐上游
+ * Tolaria 的做法:载入时记下「原文 + 规范化结果」作为基线,保存时只把新旧规范化结果的
+ * 差异打回原文,没碰过的部分保持原样。没有基线时(极少见)退化为直接写规范化结果。
+ */
 export function serializeRichEditorDocumentToMarkdown(
-  editor: ReturnType<typeof useCreateBlockNote>,
+  editor: RichEditor,
   tabContent: string,
   vaultPath?: string,
   notePath?: string,
 ): string {
-  const rawBodyMarkdown = serializeRichEditorBodyToMarkdown(editor, vaultPath)
+  const path = notePath ?? ''
+  const rendered = serializeRichEditorCanonicalDocument({
+    blocks: editor.document,
+    editor,
+    notePath,
+    tabContent,
+    vaultPath,
+  })
+  const baseline = readRichEditorSourceBaseline(editor, path, tabContent)
+  const { content, spans } = baseline
+    ? patchMarkdownSourceWithMap(tabContent, baseline.rendered, rendered, baseline.spans)
+    : { content: rendered, spans: [] }
+  rememberRichEditorSource(editor, path, content, rendered, spans)
+  return content
+}
+
+/**
+ * 登记一份「刚载入、尚未编辑」的文档快照,用于生成保存时的源码基线。
+ * 本地没有上游的增量序列化缓存,整篇序列化有成本,所以不在打开文件时同步计算:
+ * 先挂起,空闲时预先算好;保存时若还没算,就在保存前当场补算。快照 blocks 不会再变,
+ * 什么时候算结果都一样。
+ */
+export function captureRichEditorMarkdownSource(options: {
+  editor: RichEditor
+  blocks: EditorBlocksSnapshot
+  tabContent: string
+  notePath?: string
+  vaultPath?: string
+}): void {
+  const { editor, blocks, tabContent, notePath, vaultPath } = options
+  const path = notePath ?? ''
+  if (readRichEditorSource(editor, path, tabContent)) return
+
+  const captures = pendingSourceCaptures.get(editor) ?? new Map<string, PendingSourceCapture>()
+  captures.set(path, { blocks, tabContent, vaultPath })
+  pendingSourceCaptures.set(editor, captures)
+  globalThis.setTimeout(() => flushPendingSourceCapture(editor, path, tabContent), SOURCE_CAPTURE_IDLE_DELAY_MS)
+}
+
+function readRichEditorSourceBaseline(editor: RichEditor, path: string, tabContent: string) {
+  flushPendingSourceCapture(editor, path, tabContent)
+  return readRichEditorSource(editor, path, tabContent)
+}
+
+function flushPendingSourceCapture(editor: RichEditor, path: string, tabContent: string): void {
+  const captures = pendingSourceCaptures.get(editor)
+  const pending = captures?.get(path)
+  if (!captures || !pending || !sameMarkdownBody(pending.tabContent, tabContent)) return
+
+  captures.delete(path)
+  if (readRichEditorSource(editor, path, pending.tabContent)) return
+  try {
+    const rendered = serializeRichEditorCanonicalDocument({
+      blocks: pending.blocks,
+      editor,
+      notePath: path || undefined,
+      tabContent: pending.tabContent,
+      vaultPath: pending.vaultPath,
+    })
+    rememberRichEditorSource(editor, path, pending.tabContent, rendered)
+  } catch (error) {
+    console.warn('[editor] Skipped markdown source baseline capture:', error)
+  }
+}
+
+function sameMarkdownBody(left: string, right: string): boolean {
+  return left === right || splitFrontmatter(left)[1] === splitFrontmatter(right)[1]
+}
+
+function serializeRichEditorCanonicalDocument(options: {
+  blocks: EditorBlocksSnapshot
+  editor: RichEditor
+  notePath?: string
+  tabContent: string
+  vaultPath?: string
+}): string {
+  const { blocks, editor, notePath, tabContent, vaultPath } = options
+  const rawBodyMarkdown = serializeRichEditorBodyToMarkdown(editor, vaultPath, blocks)
   const bodyMarkdown = vaultPath
     ? portableFileAttachmentUrls(
       portableImageUrls(rawBodyMarkdown, vaultPath, notePath),

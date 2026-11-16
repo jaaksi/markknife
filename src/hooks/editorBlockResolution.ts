@@ -7,7 +7,9 @@ import { normalizeBareImageUrls, resolveImageUrls } from '../utils/vaultImages'
 import { normalizeBlockquoteHtmlBreaks } from '../utils/blockquoteMarkdown'
 import { preProcessHtmlImageMarkdown } from '../utils/htmlImageMarkdown'
 import { preProcessSingleTildeStrikethrough } from '../utils/markdownStrikethrough'
+import { injectTableCellBreaks, preProcessTableCellBreaks } from '../utils/tableCellBreakMarkdown'
 import {
+  captureRichEditorMarkdownSource,
   injectBlankParagraphBlocks,
   preProcessBlankBlockquoteParagraphs,
   preProcessBlankParagraphs,
@@ -149,7 +151,9 @@ function preProcessEditorMarkdown(
   vaultPath?: VaultPath,
   notePath?: NotePath,
 ): PreprocessedMarkdown {
-  const withDurableBlocks = preProcessDurableEditorMarkdown({ markdown })
+  // 表格单元格里的 <br> 会被 BlockNote 解析器当 HTML 剥掉,先换成占位符,注入阶段还原成单元格内换行。
+  const withTableCellBreaks = preProcessTableCellBreaks(markdown)
+  const withDurableBlocks = preProcessDurableEditorMarkdown({ markdown: withTableCellBreaks })
   const withEmptyChecklists = preProcessEmptyChecklistItems(withDurableBlocks)
   const withBlankQuotes = preProcessBlankBlockquoteParagraphs(withEmptyChecklists)
   const withBlankParagraphs = preProcessBlankParagraphs(withBlankQuotes)
@@ -163,7 +167,7 @@ function preProcessEditorMarkdown(
 }
 
 function injectEditorMarkdownBlocks(blocks: EditorBlocks): EditorBlocks {
-  const withMath = injectMathInBlocks(blocks)
+  const withMath = injectMathInBlocks(injectTableCellBreaks(blocks) as EditorBlocks)
   const withHighlights = injectMarkdownHighlightsInBlocks(withMath)
   const withDurableBlocks = injectDurableEditorMarkdownBlocks(withHighlights)
   return injectBlankParagraphBlocks(withDurableBlocks) as EditorBlocks
@@ -177,15 +181,28 @@ function repairParsedMarkdownBlocks(parsed: MarkdownParseResult): EditorBlocks {
   ) as EditorBlocks
 }
 
-export async function resolveBlocksForTarget(
-  options: {
-    editor: ReturnType<typeof useCreateBlockNote>
-    cache: Map<NotePath, CachedTabState>
-    targetPath: NotePath
-    content: NoteContent
-    vaultPath?: VaultPath
-  },
-): Promise<CachedTabState> {
+type ResolveBlocksOptions = {
+  editor: ReturnType<typeof useCreateBlockNote>
+  cache: Map<NotePath, CachedTabState>
+  targetPath: NotePath
+  content: NoteContent
+  vaultPath?: VaultPath
+}
+
+export async function resolveBlocksForTarget(options: ResolveBlocksOptions): Promise<CachedTabState> {
+  const resolved = await resolveBlocksForTargetUncaptured(options)
+  // 记下载入时的源码基线,保存时只把真正编辑过的部分写回原文(见 serializeRichEditorDocumentToMarkdown)。
+  captureRichEditorMarkdownSource({
+    editor: options.editor,
+    blocks: resolved.blocks,
+    tabContent: options.content,
+    notePath: options.targetPath,
+    vaultPath: options.vaultPath,
+  })
+  return resolved
+}
+
+async function resolveBlocksForTargetUncaptured(options: ResolveBlocksOptions): Promise<CachedTabState> {
   const { editor, cache, targetPath, content, vaultPath } = options
   const cached = cache.get(targetPath)
   if (cached?.sourceContent === content) return cached
