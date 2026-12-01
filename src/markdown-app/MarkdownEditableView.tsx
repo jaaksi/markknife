@@ -4,6 +4,7 @@ import { useEditorTabSwap } from '../hooks/useEditorTabSwap'
 import { useMarkdownBlockNoteEditor } from './useMarkdownBlockNoteEditor'
 import { createSyntheticEntry } from './syntheticEntry'
 import { RichEditorSurface } from './RichEditorSurface'
+import { FrontmatterBlock } from './FrontmatterBlock'
 
 /**
  * 可编辑富文本（所见即所得）。把当前所有打开的标签喂给 useEditorTabSwap：
@@ -46,8 +47,11 @@ export function MarkdownEditableView({
     return () => onRegisterFlush(null)
   }, [flushPendingEditorChange, onRegisterFlush])
 
+  const activeContent = tabs.find((tab) => tab.path === activePath)?.content ?? ''
+
   return (
     <RichEditorSurface>
+      <FrontmatterBlock markdown={activeContent} />
       <SingleEditorView editor={editor} onChange={handleEditorChange} vaultPath={vaultPath} editable />
     </RichEditorSurface>
   )

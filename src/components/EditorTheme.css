@@ -514,6 +514,40 @@
   position: relative;
 }
 
+/* YAML frontmatter:富文本表面顶部的只读灰框(不属于 BlockNote 文档)。
+   水平位置对齐 .bn-editor 内容区 + 块内容 8px 左偏移,与代码块左右边缘一致。 */
+.markdown-frontmatter {
+  width: 100%;
+  max-width: var(--editor-max-width);
+  margin: var(--editor-padding-vertical, 20px) auto 0;
+  padding-inline: var(--editor-padding-horizontal);
+  box-sizing: border-box;
+}
+
+.editor-content-width--wide .markdown-frontmatter {
+  max-width: none;
+  padding-inline: 0;
+}
+
+.markdown-frontmatter__code {
+  margin: 0 -8px 0 8px;
+  padding: 16px 24px;
+  border-radius: 8px;
+  background-color: var(--editor-code-block-background);
+  border: 1px solid var(--editor-code-block-border);
+  color: var(--editor-code-block-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: calc(var(--editor-font-size, 16px) * 0.875);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.markdown-frontmatter__fence {
+  color: var(--text-muted);
+}
+
 .editor__code-block-copy {
   position: absolute;
   z-index: 4;
